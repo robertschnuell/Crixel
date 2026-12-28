@@ -1,5 +1,5 @@
 // Crixel - Ring
-// A ring of 60 crixel pixels (like the open crixel lamp ring): two comets run in opposite directions, one on
+// A ring of 60 crixel pixels: two comets run in opposite directions, one on
 // the warm and one on the cold LEDs; every 12 seconds the ring crossfades to calm neutral white and back.
 //
 // Shows: CrixelRing (positions, distances, origin and direction), computing in linear light, crixelBlend

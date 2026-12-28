@@ -465,6 +465,158 @@ void test_ring_geometry() {
     TEST_ASSERT_FLOAT_WITHIN(1e-3f, 60 / 6.2831853f, x);
 }
 
+// ---------------------------------------------------------------- 0.4.0
+
+void test_shorter_chain_switches_dropped_pixels_off() {
+    MockOutput o;
+    Crixel s(3, o, CRIXEL_3CH);
+    s.begin();
+    for (uint8_t c = 0; c < 3; c++) s.fillRaw(c, 5000);
+    s.show();
+    s.setRaw(0, 0, 9999);   // set but not shown yet: must not go out early
+    TEST_ASSERT_TRUE(s.updateLength(1));
+    TEST_ASSERT_EQUAL(2 + 6 * 3, o.frame.size());   // the old length, so the dropped pixels are reached
+    TEST_ASSERT_EQUAL(5000, o.out(0, 0));
+    for (uint8_t c = 0; c < 3; c++) {
+        TEST_ASSERT_EQUAL(0, o.out(1, c));
+        TEST_ASSERT_EQUAL(0, o.out(2, c));
+    }
+    int before = o.writes;
+    TEST_ASSERT_TRUE(s.updateLength(4));   // longer: nothing to switch off
+    TEST_ASSERT_EQUAL(before, o.writes);
+    TEST_ASSERT_EQUAL(9999, s.getRaw(0, 0));
+    TEST_ASSERT_TRUE(s.updateLength(2));   // shortened again without a show(): pixel 0 keeps its light
+    TEST_ASSERT_EQUAL(5000, o.out(0, 0));
+    TEST_ASSERT_EQUAL_HEX16(0xFFFF, o.word(0));
+}
+
+void test_auto_current_keeps_light_and_raises_duty() {
+    MockOutput o;
+    Crixel s(2, o, CRIXEL_3CH);
+    s.begin();
+    s.setPixelRaw(0, 65535, 6000, 100);
+    s.setPixelRaw(1, 30000, 1500, 0);
+    s.show();
+    float mA = s.estimatedCurrent();
+    uint16_t plain[2][3];
+    for (uint8_t p = 0; p < 2; p++)
+        for (uint8_t c = 0; c < 3; c++) plain[p][c] = o.out(p, c);
+    s.setAutoCurrent(true);
+    s.show();
+    TEST_ASSERT_EQUAL(31, s.activeCurrentStep(0));   // full brightness needs the full current
+    TEST_ASSERT_EQUAL(3, s.activeCurrentStep(1));    // 6000 / 65535 x 17.36 = 1.59 mA -> 1.77 mA
+    TEST_ASSERT_EQUAL(1, s.activeCurrentStep(2));
+    TEST_ASSERT_EQUAL_HEX16(gainWord(31, 3, 1), o.word(0));
+    for (uint8_t p = 0; p < 2; p++)
+        for (uint8_t c = 0; c < 3; c++) {
+            float want = plain[p][c] * 17.36f, got = o.out(p, c) * Crixel::stepCurrent(s.activeCurrentStep(c));
+            TEST_ASSERT_FLOAT_WITHIN(want * 0.001f + 17.36f, want, got);   // same mean current, up to rounding
+        }
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, mA, s.estimatedCurrent());
+    TEST_ASSERT_EQUAL_HEX16(0xFFFF, s.currentWord());   // the configured steps stay
+    // every level: never clipped, never above the configured step, no overflow
+    s.setCurrentStep(20);
+    for (uint32_t v = 1; v <= 65535; v += 7) {
+        s.setPixelRaw(0, v, v, v);
+        s.setPixelRaw(1, 0, 0, 0);
+        s.show();
+        float want = v / 65535.0f * Crixel::stepCurrent(20);
+        float got = o.out(0, 1) / 65535.0f * Crixel::stepCurrent(s.activeCurrentStep(1));
+        TEST_ASSERT_TRUE(s.activeCurrentStep(1) >= 1 && s.activeCurrentStep(1) <= 20);
+        TEST_ASSERT_FLOAT_WITHIN(0.0005f, want, got);
+    }
+    s.clear();
+    s.show();
+    for (uint8_t c = 0; c < 3; c++) TEST_ASSERT_EQUAL(0, o.out(0, c));
+}
+
+void test_auto_current_with_limit_and_tied_outputs() {
+    MockOutput o;
+    Crixel s(2, o, CRIXEL_1CH);
+    s.begin();
+    s.fillRaw(0, 65535);
+    s.setMaxCurrent(20);
+    s.setAutoCurrent(true);
+    s.show();
+    TEST_ASSERT_FLOAT_WITHIN(0.1f, 20.0f, s.estimatedCurrent());
+    TEST_ASSERT_TRUE(s.activeCurrentStep(0) < 31);
+    float mA = 0;
+    for (uint8_t p = 0; p < 2; p++)
+        for (uint8_t out = 0; out < 3; out++) mA += o.out(p, out) / 65535.0f * Crixel::stepCurrent(s.activeCurrentStep(0));
+    TEST_ASSERT_FLOAT_WITHIN(0.1f, 20.0f - 2 * Crixel::QUIESCENT_MA, mA);
+}
+
+void test_sweep_shares() {
+    const float overlaps[] = {0, 0.5f, 0.8f, 1};
+    for (float ov : overlaps) {
+        float a, b, c;
+        crixelSweep(0, ov, a, b, c);
+        TEST_ASSERT_FLOAT_WITHIN(1e-5f, 1, a);
+        crixelSweep(1, ov, a, b, c);
+        TEST_ASSERT_FLOAT_WITHIN(1e-5f, 1, c);
+        for (int i = 0; i <= 1000; i++) {
+            crixelSweep(i / 1000.0f, ov, a, b, c);
+            TEST_ASSERT_FLOAT_WITHIN(1e-5f, 1, a + b + c);
+            TEST_ASSERT_TRUE(a >= 0 && b >= 0 && c >= 0);
+            float a2, b2, c2;   // the way back is the mirror image
+            crixelSweep(1 - i / 1000.0f, ov, a2, b2, c2);
+            TEST_ASSERT_FLOAT_WITHIN(1e-3f, a, c2);
+        }
+    }
+}
+
+void test_white_sweep_uses_cct_order() {
+    MockOutput o;
+    Crixel s(1, o, CRIXEL_3CH);
+    s.setWhiteSweep(0, 0, 100);
+    TEST_ASSERT_EQUAL(65535, s.getRaw(0, CRIXEL_WARM));
+    TEST_ASSERT_EQUAL(0, s.getRaw(0, CRIXEL_NEUTRAL));
+    s.setWhiteSweep(0, 1, 100);
+    TEST_ASSERT_EQUAL(65535, s.getRaw(0, CRIXEL_COLD));
+    TEST_ASSERT_EQUAL(0, s.getRaw(0, CRIXEL_WARM));
+    s.setWhiteSweep(0, 0.5f, 60);
+    uint32_t sum = 0;
+    for (uint8_t c = 0; c < 3; c++) sum += s.getRaw(0, c);
+    TEST_ASSERT_UINT32_WITHIN(2, s.percentToRaw(60), sum);
+    TEST_ASSERT_TRUE(s.getRaw(0, CRIXEL_NEUTRAL) > s.getRaw(0, CRIXEL_WARM));
+    Crixel t(1, o, CRIXEL_2CH);
+    t.setWhiteSweep(0, 0.5f, 100);
+    TEST_ASSERT_UINT16_WITHIN(1, 32768, t.getRaw(0, 0));
+    TEST_ASSERT_UINT16_WITHIN(1, 32768, t.getRaw(0, 1));
+    Crixel f(1, o, CRIXEL_1CH);
+    f.setWhiteSweep(0, 0.5f, 100);
+    TEST_ASSERT_EQUAL(65535, f.getRaw(0, 0));
+}
+
+void test_mix_kelvin_and_white_fade() {
+    TEST_ASSERT_FLOAT_WITHIN(0.5f, 2700, crixelMixKelvin(2700, 6500, 0));
+    TEST_ASSERT_FLOAT_WITHIN(0.5f, 6500, crixelMixKelvin(2700, 6500, 1));
+    TEST_ASSERT_FLOAT_WITHIN(1, 2 * 2700.0f * 6500 / 9200, crixelMixKelvin(2700, 6500, 0.5f));
+    CrixelWhiteFade w;
+    w.startAt(0xFFFFFC18u, 0, 2700, 80, 6500, 2000, CRIXEL_PERCEPTUAL);   // across the millis() wrap
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 40, w.percentAt(0));
+    TEST_ASSERT_FLOAT_WITHIN(1, crixelMixKelvin(2700, 6500, 0.5f), w.kelvinAt(0));
+    TEST_ASSERT_TRUE(w.runningAt(999));
+    TEST_ASSERT_FALSE(w.runningAt(1000));
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 80, w.percentAt(5000));
+    w.startAt(0, 0, 2700, 80, 6500, 1000);
+    float p = w.percentAt(300), k = w.kelvinAt(300);
+    w.retargetAt(300, 10, 3000, 500);
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, p, w.percentAt(300));   // no jump
+    TEST_ASSERT_FLOAT_WITHIN(1, k, w.kelvinAt(300));
+    TEST_ASSERT_FLOAT_WITHIN(0.5f, 3000, w.kelvinAt(800));
+    w.startAt(0, 5, 3000, 50, 4000, 0);   // zero duration = jump
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 50, w.percentAt(0));
+}
+
+void test_ease_soft() {
+    TEST_ASSERT_EQUAL_FLOAT(0.5f, crixelSmoother(0.5f));
+    TEST_ASSERT_EQUAL_FLOAT(0, crixelSmoother(-1));
+    TEST_ASSERT_EQUAL_FLOAT(1, crixelSmoother(2));
+    TEST_ASSERT_TRUE(crixelInterpolate(0, 65535, 0.1f, CRIXEL_EASE_SOFT) < crixelInterpolate(0, 65535, 0.1f, CRIXEL_EASE));
+    TEST_ASSERT_EQUAL(65535, crixelInterpolate(0, 65535, 1, CRIXEL_EASE_SOFT));
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_default_frame);
@@ -497,5 +649,12 @@ int main() {
     RUN_TEST(test_glide_converges);
     RUN_TEST(test_blend_white_keeps_brightness);
     RUN_TEST(test_ring_geometry);
+    RUN_TEST(test_shorter_chain_switches_dropped_pixels_off);
+    RUN_TEST(test_auto_current_keeps_light_and_raises_duty);
+    RUN_TEST(test_auto_current_with_limit_and_tied_outputs);
+    RUN_TEST(test_sweep_shares);
+    RUN_TEST(test_white_sweep_uses_cct_order);
+    RUN_TEST(test_mix_kelvin_and_white_fade);
+    RUN_TEST(test_ease_soft);
     return UNITY_END();
 }

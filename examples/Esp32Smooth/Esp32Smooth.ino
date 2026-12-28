@@ -1,5 +1,5 @@
 // Crixel - Esp32Smooth
-// The pattern used in the crixel lamp firmware for perfectly even motion on an ESP32:
+// A pattern for perfectly even motion on an ESP32:
 //   - frames are rendered by their own FreeRTOS task, clocked by esp_timer (microsecond accurate), so WiFi,
 //     a web server or serial traffic in loop() cannot delay a frame
 //   - one recursive mutex guards the strip and the shared state

@@ -21,6 +21,7 @@ enum CrixelCurve : uint8_t {
     CRIXEL_LINEAR,       // linear in raw values (linear light): fast at the dark end to the eye
     CRIXEL_PERCEPTUAL,   // linear in perceived brightness (through gamma): even to the eye
     CRIXEL_EASE,         // perceptual, with a soft start and end (smoothstep in time)
+    CRIXEL_EASE_SOFT,    // like EASE with a softer start and end (smootherstep): for slow, long fades
 };
 
 // Value between `from` and `to` (raw 0..65535) at progress t (0..1) along a curve.
@@ -88,6 +89,52 @@ private:
     bool _started = false;
 };
 
+// ---------------------------------------------------------------- CrixelWhiteFade
+// A time based fade of a white: brightness (percent, even to the eye) and colour temperature (in mired) together.
+//
+//   CrixelWhiteFade w;
+//   w.start(0, 2700, 80, 5000, 10000);        // 0 % at 2700 K -> 80 % at 5000 K in 10 s
+//   strip.setWhite(0, w.kelvin(), w.percent()); strip.show();
+class CrixelWhiteFade {
+public:
+    // curve: CRIXEL_PERCEPTUAL (even), CRIXEL_EASE or CRIXEL_EASE_SOFT. CRIXEL_LINEAR behaves like PERCEPTUAL,
+    // because percent already is perceived brightness.
+    void startAt(uint32_t nowMs, float percent0, float kelvin0, float percent1, float kelvin1, uint32_t durationMs,
+                 CrixelCurve curve = CRIXEL_EASE);
+    // continue from the state at nowMs to a new target (no jump when a fade is interrupted)
+    void retargetAt(uint32_t nowMs, float percent, float kelvin, uint32_t durationMs);
+    float percentAt(uint32_t nowMs) const;
+    float kelvinAt(uint32_t nowMs) const;
+    bool runningAt(uint32_t nowMs) const;
+
+#if defined(ARDUINO)
+    void start(float percent0, float kelvin0, float percent1, float kelvin1, uint32_t durationMs,
+               CrixelCurve curve = CRIXEL_EASE) {
+        startAt(millis(), percent0, kelvin0, percent1, kelvin1, durationMs, curve);
+    }
+    void retarget(float percent, float kelvin, uint32_t durationMs) {
+        retargetAt(millis(), percent, kelvin, durationMs);
+    }
+    float percent() const { return percentAt(millis()); }
+    float kelvin() const { return kelvinAt(millis()); }
+    bool running() const { return runningAt(millis()); }
+#endif
+
+private:
+    float easedAt(uint32_t nowMs) const;
+    float _p0 = 0, _p1 = 0, _k0 = 4000, _k1 = 4000;
+    uint32_t _start = 0, _dur = 0;
+    CrixelCurve _curve = CRIXEL_EASE;
+};
+
+// colour temperature between k0 and k1 at t (0..1), interpolated in mired (1e6 / K): close to even to the eye
+float crixelMixKelvin(float k0, float k1, float t);
+
+// Shares of three LEDs for a soft sweep from the first to the last at t (0..1); their sum is always 1. The first LED
+// fades out while the last fades in, the middle one rises and falls over the whole sweep. overlap 0..1: how long
+// first and last are lit together (0 = never). Used by Crixel::setWhiteSweep().
+void crixelSweep(float t, float overlap, float &first, float &middle, float &last);
+
 // ---------------------------------------------------------------- crossfade
 // Blends pixel a into pixel b at w (0 = a, 1 = b). a, b, out: linear light per channel (0..1, any number of
 // channels, e.g. from getLinear()). The brightness (sum of the channels) is interpolated perceptually and the
@@ -97,6 +144,8 @@ void crixelBlend(const float *a, const float *b, float *out, uint8_t channels, f
 
 // smoothstep: 0..1 -> 0..1 with zero slope at both ends
 float crixelSmooth(float t);
+// smootherstep: like smoothstep, the acceleration is zero at both ends as well
+float crixelSmoother(float t);
 
 // ---------------------------------------------------------------- ring geometry
 // A ring (or any closed loop) of n pixels. `first` = pixel at position 0 (e.g. 12 o'clock), `reverse` = the

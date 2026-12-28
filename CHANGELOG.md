@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.0 (2026-12-28)
+
+- fix: `updateLength()` switches the pixels off that drop out of a shortened chain; they used to keep their last light
+- `setWhiteSweep()` / `crixelSweep()`: soft sweep from the warmest to the coldest LED with all three overlapping
+- `CrixelWhiteFade`: time based fade of brightness and colour temperature together
+- `crixelMixKelvin()`: colour temperature interpolated in mired
+- `CRIXEL_EASE_SOFT` / `crixelSmoother()`: softer start and end for slow fades
+- `setAutoCurrent()`, `activeCurrentStep()` (experimental, off by default): dims with the current word first and
+  keeps the PWM duty cycle high
+- `setWhite()` and `fillWhite()` take the colour temperature as float
+- example `WhiteSequence`
+
 ## 0.3.0 (2026-12-20)
 
 - `CrixelFade`: time based fade of a 16-bit value, curves linear / perceptual / ease, retarget without a jump

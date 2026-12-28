@@ -6,6 +6,7 @@ CrixelEsp32Rmt	KEYWORD1
 CrixelFade	KEYWORD1
 CrixelGlide	KEYWORD1
 CrixelRing	KEYWORD1
+CrixelWhiteFade	KEYWORD1
 CrixelCurve	KEYWORD1
 begin	KEYWORD2
 show	KEYWORD2
@@ -29,6 +30,7 @@ fillPercent	KEYWORD2
 setWhite	KEYWORD2
 setWhiteLinear	KEYWORD2
 fillWhite	KEYWORD2
+setWhiteSweep	KEYWORD2
 setChannelCCT	KEYWORD2
 minCCT	KEYWORD2
 maxCCT	KEYWORD2
@@ -44,6 +46,9 @@ currentStep	KEYWORD2
 channelCurrent	KEYWORD2
 stepCurrent	KEYWORD2
 currentWord	KEYWORD2
+setAutoCurrent	KEYWORD2
+autoCurrent	KEYWORD2
+activeCurrentStep	KEYWORD2
 setMaxCurrent	KEYWORD2
 estimatedCurrent	KEYWORD2
 requestedCurrent	KEYWORD2
@@ -60,6 +65,8 @@ jump	KEYWORD2
 update	KEYWORD2
 updateAt	KEYWORD2
 settled	KEYWORD2
+percent	KEYWORD2
+kelvin	KEYWORD2
 position	KEYWORD2
 pixelAt	KEYWORD2
 distance	KEYWORD2
@@ -69,6 +76,9 @@ xy	KEYWORD2
 crixelBlend	KEYWORD2
 crixelInterpolate	KEYWORD2
 crixelSmooth	KEYWORD2
+crixelSmoother	KEYWORD2
+crixelMixKelvin	KEYWORD2
+crixelSweep	KEYWORD2
 CRIXEL_3CH	LITERAL1
 CRIXEL_2CH	LITERAL1
 CRIXEL_1CH	LITERAL1
@@ -82,4 +92,5 @@ CRIXEL_NEUTRAL	LITERAL1
 CRIXEL_LINEAR	LITERAL1
 CRIXEL_PERCEPTUAL	LITERAL1
 CRIXEL_EASE	LITERAL1
+CRIXEL_EASE_SOFT	LITERAL1
 CRIXEL_VERSION	LITERAL1

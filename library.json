@@ -1,6 +1,6 @@
 {
   "name": "Crixel",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Driver for WS2913 pixels (crixel): 16 bit per channel, hardware current word, 1/2/3-channel layouts with tied outputs, white mixing by colour temperature, supply current limit.",
   "keywords": "ws2913, led, pixel, addressable, 16bit, white, cri, filament",
   "authors": [

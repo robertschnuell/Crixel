@@ -15,6 +15,9 @@ const float STEP_MA[32] = {0.00f,  0.57f,  1.18f,  1.77f,  2.40f,  2.96f,  3.56f
                            12.60f, 13.12f, 13.61f, 14.14f, 14.71f, 15.23f, 15.79f, 16.30f, 16.86f, 17.36f};
 
 inline float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+inline uint16_t packWord(const uint8_t s[3]) {
+    return (uint16_t)((s[0] & 0x1F) << 11 | (s[1] & 0x1F) << 6 | (s[2] & 0x1F) << 1 | 1u);
+}
 inline uint16_t toRaw(float v) { return (uint16_t)clampf(v + 0.5f, 0.0f, 65535.0f); }
 }  // namespace
 
@@ -53,6 +56,7 @@ bool Crixel::alloc(uint16_t n) {
         return false;
     }
     if (_val) memcpy(v, _val, (size_t)(n < _n ? n : _n) * _ch * sizeof(uint16_t));
+    if (_tx) memcpy(t, _tx, 2 + 6 * (size_t)(n < _n ? n : _n));   // what the pixels show, see updateLength()
     free(_val);
     free(_tx);
     _val = v;
@@ -72,14 +76,22 @@ bool Crixel::begin() {
 }
 
 bool Crixel::updateLength(uint16_t numPixels) {
-    if (_begun) _out->waitReady();   // the frame buffer may still be on its way out
+    if (_begun) {
+        _out->waitReady();   // the frame buffer may still be on its way out
+        if (numPixels < _n) {
+            // the last frame once more with the dropped pixels black: the others keep what they show
+            memset(_tx + 2 + 6 * (size_t)numPixels, 0, 6 * (size_t)(_n - numPixels));
+            _out->write(_tx, frameLength());
+            _out->waitReady();
+        }
+    }
     return alloc(numPixels);
 }
 
 // ------------------------------------------------------------------ output
 
 uint16_t Crixel::currentWord() const {
-    return (uint16_t)((_step[0] & 0x1F) << 11 | (_step[1] & 0x1F) << 6 | (_step[2] & 0x1F) << 1 | 1u);
+    return packWord(_step);
 }
 
 void Crixel::show() {
@@ -112,20 +124,32 @@ void Crixel::show() {
     }
     _estimate = quiescent + load;
 
-    uint32_t q[3];
     for (uint8_t o = 0; o < 3; o++) {
-        float v = f[o] * 65536.0f + 0.5f;
-        q[o] = v > 65536.0f ? 65536u : (uint32_t)v;
+        _sent[o] = _step[o];
+        int8_t c = _layout.out[o];
+        if (!_auto || f[o] <= 0 || _step[o] == 0) continue;
+        uint16_t peak = 0;
+        for (uint16_t i = 0; i < _n; i++)
+            if (val(i, c) > peak) peak = val(i, c);
+        if (peak == 0) continue;
+        float need = peak / 65535.0f * f[o] * STEP_MA[_step[o]];   // mA of the brightest pixel
+        uint8_t s = 1;
+        while (s < _step[o] && STEP_MA[s] < need) s++;
+        f[o] *= STEP_MA[_step[o]] / STEP_MA[s];
+        _sent[o] = s;
     }
 
-    uint16_t word = currentWord();
+    uint32_t q[3];   // Q16, above 1.0 only with a lowered current
+    for (uint8_t o = 0; o < 3; o++) q[o] = (uint32_t)(f[o] * 65536.0f + 0.5f);
+
+    uint16_t word = packWord(_sent);
     uint8_t *p = _tx;
     *p++ = word >> 8;
     *p++ = word & 0xFF;
     for (uint16_t i = 0; i < _n; i++) {
         for (uint8_t o = 0; o < 3; o++) {
             int8_t c = _layout.out[o];
-            uint32_t v = (c < 0 || c >= _ch) ? 0 : ((uint32_t)val(i, c) * q[o] + 32768u) >> 16;
+            uint64_t v = (c < 0 || c >= _ch) ? 0 : ((uint64_t)val(i, c) * q[o] + 32768u) >> 16;
             if (v > 65535u) v = 65535u;
             *p++ = v >> 8;
             *p++ = v & 0xFF;
@@ -238,10 +262,35 @@ uint16_t Crixel::maxCCT() const {
     return m;
 }
 
-void Crixel::setWhite(uint16_t pixel, uint16_t kelvin, float percent) { white(pixel, kelvin, percentToRaw(percent)); }
+void Crixel::setWhite(uint16_t pixel, float kelvin, float percent) { white(pixel, kelvin, percentToRaw(percent)); }
 
 void Crixel::setWhiteLinear(uint16_t pixel, float kelvin, float linear) {
     white(pixel, kelvin, clampf(linear, 0.0f, 1.0f) * 65535.0f);
+}
+
+void Crixel::setWhiteSweep(uint16_t pixel, float position, float percent, float overlap) {
+    if (pixel >= _n) return;
+    float level = percentToRaw(percent);
+    // channels with a colour temperature, warmest first
+    uint8_t order[3], n = 0;
+    for (uint8_t c = 0; c < _ch; c++) {
+        if (!_cct[c]) continue;
+        uint8_t j = n++;
+        for (; j > 0 && _cct[order[j - 1]] > _cct[c]; j--) order[j] = order[j - 1];
+        order[j] = c;
+    }
+    float share[3] = {1, 0, 0};
+    if (n == 0) {   // no colour temperatures known: plain brightness, like setWhite()
+        for (uint8_t c = 0; c < _ch; c++) val(pixel, c) = toRaw(level);
+        return;
+    } else if (n == 2) {
+        share[1] = crixelSmoother(position);
+        share[0] = 1 - share[1];
+    } else if (n == 3) {
+        crixelSweep(position, overlap, share[0], share[1], share[2]);
+    }
+    for (uint8_t c = 0; c < _ch; c++) val(pixel, c) = 0;
+    for (uint8_t i = 0; i < n; i++) val(pixel, order[i]) = toRaw(level * share[i]);
 }
 
 void Crixel::white(uint16_t pixel, float kelvin, float level) {
@@ -281,7 +330,7 @@ void Crixel::white(uint16_t pixel, float kelvin, float level) {
     }
 }
 
-void Crixel::fillWhite(uint16_t kelvin, float percent, uint16_t first, uint16_t count) {
+void Crixel::fillWhite(float kelvin, float percent, uint16_t first, uint16_t count) {
     if (first >= _n) return;
     uint32_t end = count == 0 ? _n : (uint32_t)first + count;
     if (end > _n) end = _n;
@@ -326,6 +375,12 @@ void Crixel::setCurrentStep(uint8_t ch, uint8_t step) {
 uint8_t Crixel::currentStep(uint8_t ch) const {
     for (uint8_t o = 0; o < 3; o++)
         if (_layout.out[o] == (int8_t)ch) return _step[o];
+    return 0;
+}
+
+uint8_t Crixel::activeCurrentStep(uint8_t ch) const {
+    for (uint8_t o = 0; o < 3; o++)
+        if (_layout.out[o] == (int8_t)ch) return _sent[o];
     return 0;
 }
 

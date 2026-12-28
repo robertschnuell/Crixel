@@ -83,9 +83,9 @@ to the whole chain (the current word is the same for every pixel anyway).
 | Raw 16 bit (linear) | `setRaw(i, ch, v)`, `setPixelRaw(i, c0, c1, c2)`, `getRaw(i, ch)`, `fillRaw(ch, v, first, count)` |
 | Linear light (float 0..1) | `setLinear(i, ch, v)`, `setPixelLinear(i, c0, c1, c2)`, `getLinear(i, ch)` |
 | Percent (gamma) | `setPercent(i, ch, p)`, `setPixelPercent(i, p0, p1, p2)`, `getPercent(i, ch)`, `fillPercent(ch, p, first, count)` |
-| White | `setWhite(i, kelvin, p)`, `setWhiteLinear(i, kelvin, v)`, `fillWhite(kelvin, p, first, count)`, `setChannelCCT(ch, k)`, `minCCT()`, `maxCCT()` |
+| White | `setWhite(i, kelvin, p)`, `setWhiteLinear(i, kelvin, v)`, `fillWhite(kelvin, p, first, count)`, `setWhiteSweep(i, position, p, overlap)`, `setChannelCCT(ch, k)`, `minCCT()`, `maxCCT()` |
 | Scaling | `setGamma(g)` (default 2.2; 1.0 = linear), `setBrightness(p)`, `setBrightnessRaw(v)`, `setChannelScale(ch, f)` |
-| Hardware current | `setCurrent(mA)`, `setCurrent(ch, mA)`, `setCurrentStep(step)`, `setCurrentStep(ch, step)`, `currentStep(ch)`, `channelCurrent(ch)`, `stepCurrent(step)`, `currentWord()` |
+| Hardware current | `setCurrent(mA)`, `setCurrent(ch, mA)`, `setCurrentStep(step)`, `setCurrentStep(ch, step)`, `currentStep(ch)`, `channelCurrent(ch)`, `stepCurrent(step)`, `currentWord()`, `setAutoCurrent(on)`, `activeCurrentStep(ch)` |
 | Supply | `setMaxCurrent(mA)`, `estimatedCurrent()`, `requestedCurrent()` (without the limit) |
 
 Notes:
@@ -101,6 +101,12 @@ Notes:
   tolerance is +-9 % (15.5 to 18.5 mA at step 31).
 - Two ways to dim: `setCurrent()` (analog, all 16 PWM bits stay available) and the PWM values. For very dark,
   calm settings combine both.
+- `updateLength()` with fewer pixels switches the ones that drop out off first.
+- `setWhiteSweep()` is for slow sweeps: position 0 = warmest LED, 1 = coldest. `setWhite()` mixes two LEDs at a time,
+  which shows as a kink at 4000 K; the sweep overlaps all three. It is an effect, not a calibrated colour temperature.
+- `setAutoCurrent(true)` (experimental, off by default) picks the smallest current step per output that reaches its
+  brightest pixel in every frame and raises the PWM values to match. The light stays the same, the PWM duty cycle
+  gets higher. Small jumps are possible when the step changes, because the steps have a tolerance.
 
 ## Smooth light
 
@@ -109,9 +115,13 @@ in (linear light)^(1/gamma), so the helpers interpolate there unless told otherw
 
 ```cpp
 CrixelFade fade;                                   // time based, independent of the frame rate
-fade.start(0, 65535, 3000, CRIXEL_EASE);           // raw 0 -> 65535 in 3 s; CRIXEL_LINEAR / _PERCEPTUAL / _EASE
+fade.start(0, 65535, 3000, CRIXEL_EASE);           // raw 0 -> 65535 in 3 s; CRIXEL_LINEAR / _PERCEPTUAL / _EASE / _EASE_SOFT
 strip.fillRaw(CRIXEL_WARM, fade.value());
 fade.retarget(1000, 2000);                         // continue from where it is now, no jump
+
+CrixelWhiteFade white;                             // brightness and colour temperature together
+white.start(0, 2700, 80, 5000, 10000);             // 0 % at 2700 K -> 80 % at 5000 K in 10 s
+strip.setWhite(0, white.kelvin(), white.percent());
 
 CrixelGlide level(150);                            // values arriving in jumps become a smooth movement
 level.set(sliderPercent);                          // somewhere (web, serial, sensor)
@@ -130,7 +140,7 @@ the colour of the target from the start. Each helper has an `...At(nowMs, ...)` 
 
 ## ESP32 notes
 
-These come from running a 60-pixel ring in a lamp with WiFi, a web server and OTA updates:
+These come from running a 60-pixel ring with WiFi, a web server and OTA updates:
 
 - **RMT memory**: by default the output takes as many RMT memory blocks as are free (all 8 on the classic ESP32).
   Fewer refill interrupts keep the bit timing intact under WiFi load; a 60-pixel frame needed all 8. With several
@@ -173,6 +183,7 @@ the WS2913. RAM: about 12 bytes per pixel (values plus the frame buffer).
 |---|---|
 | `Basic` | percent, pixel by pixel, the smallest 16-bit steps |
 | `SinglePixel` | one crixel-star: each LED faded with `CrixelFade`, colour temperature sweep, deep dimming |
+| `WhiteSequence` | a slow sequence for one pixel: LEDs in one by one, soft sweep warm to cold, out again |
 | `Strip` | a crixel stick (16 pixels): soft spot over a colour temperature gradient, time based |
 | `Ring` | a 60-pixel ring: `CrixelRing`, two comets in opposite directions, `crixelBlend` crossfades, current limit |
 | `Filament` | `CRIXEL_FILAMENT`, `setCurrent(45)`, calm breathing |
@@ -196,9 +207,10 @@ tools/build_examples.sh     # compiles every example for esp32dev, must build wi
 
 ## Status
 
-Version 0.3.0. Running on hardware with ESP32 DevKits and an ESP32-D0WDQ6: single crixel pixels and a 60-pixel
+Version 0.4.0. Running on hardware with ESP32 DevKits and an ESP32-D0WDQ6: single crixel pixels and a 60-pixel
 ring (bit timing, current word, fades and limits checked through telemetry; flicker and colour judged by eye).
-The examples are compiled, not all of them have run on hardware yet.
+The examples are compiled, not all of them have run on hardware yet. New in 0.4.0 and covered by unit tests only:
+`updateLength()` switching pixels off, `setWhiteSweep()`, `CrixelWhiteFade`, `setAutoCurrent()`.
 
 ## License
 
