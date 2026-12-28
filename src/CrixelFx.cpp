@@ -6,6 +6,14 @@ namespace {
 inline float clamp01(float x) { return x < 0 ? 0 : (x > 1 ? 1 : x); }
 inline uint16_t toRaw(float v) { return v <= 0 ? 0 : (v >= 65535.0f ? 65535 : (uint16_t)(v + 0.5f)); }
 constexpr float TWO_PI_F = 6.28318531f;
+constexpr float PI_F = 3.14159265f;
+
+// time easing of a curve (LINEAR and PERCEPTUAL run evenly in time)
+inline float ease(float t, CrixelCurve curve) {
+    if (curve == CRIXEL_EASE) return crixelSmooth(t);
+    if (curve == CRIXEL_EASE_SOFT) return crixelSmoother(t);
+    return clamp01(t);
+}
 }  // namespace
 
 float crixelSmooth(float t) {
@@ -13,9 +21,33 @@ float crixelSmooth(float t) {
     return t * t * (3 - 2 * t);
 }
 
-uint16_t crixelInterpolate(uint16_t from, uint16_t to, float t, CrixelCurve curve, float gamma) {
+float crixelSmoother(float t) {
     t = clamp01(t);
-    if (curve == CRIXEL_EASE) t = crixelSmooth(t);
+    return t * t * t * (t * (t * 6 - 15) + 10);
+}
+
+float crixelMixKelvin(float k0, float k1, float t) {
+    t = clamp01(t);
+    if (!(k0 > 1)) k0 = 1;   // also catches NaN
+    if (!(k1 > 1)) k1 = 1;
+    float m0 = 1e6f / k0, m1 = 1e6f / k1;
+    return 1e6f / (m0 + (m1 - m0) * t);
+}
+
+void crixelSweep(float t, float overlap, float &first, float &middle, float &last) {
+    t = clamp01(t);
+    float w = 0.5f + 0.5f * clamp01(overlap);   // part of the sweep in which first fades out / last fades in
+    float a = clamp01(1 - crixelSmoother(t / w));   // clamped: rounding can end just below 0
+    float c = clamp01(crixelSmoother((t - (1 - w)) / w));
+    float s = sinf(PI_F * t), b = s * s;
+    float sum = a + b + c;   // never 0: a = 1 at the start, c = 1 at the end, b in between
+    first = a / sum;
+    middle = b / sum;
+    last = c / sum;
+}
+
+uint16_t crixelInterpolate(uint16_t from, uint16_t to, float t, CrixelCurve curve, float gamma) {
+    t = ease(t, curve);
     if (curve == CRIXEL_LINEAR) return toRaw(from + ((float)to - from) * t);
     if (gamma < 0.1f) gamma = 0.1f;
     float a = powf(from / 65535.0f, 1.0f / gamma), b = powf(to / 65535.0f, 1.0f / gamma);
@@ -71,6 +103,35 @@ float CrixelGlide::updateAt(uint32_t nowMs) {
 }
 
 bool CrixelGlide::settled(float epsilon) const { return fabsf(_target - _v) <= epsilon; }
+
+// ---------------------------------------------------------------- CrixelWhiteFade
+
+void CrixelWhiteFade::startAt(uint32_t nowMs, float percent0, float kelvin0, float percent1, float kelvin1,
+                              uint32_t durationMs, CrixelCurve curve) {
+    _p0 = percent0;
+    _k0 = kelvin0;
+    _p1 = percent1;
+    _k1 = kelvin1;
+    _start = nowMs;
+    _dur = durationMs;
+    _curve = curve;
+}
+
+void CrixelWhiteFade::retargetAt(uint32_t nowMs, float percent, float kelvin, uint32_t durationMs) {
+    float p = percentAt(nowMs), k = kelvinAt(nowMs);
+    startAt(nowMs, p, k, percent, kelvin, durationMs, _curve);
+}
+
+float CrixelWhiteFade::easedAt(uint32_t nowMs) const {
+    uint32_t el = nowMs - _start;   // unsigned: correct across the millis() wrap
+    return el >= _dur ? 1.0f : ease((float)el / _dur, _curve);
+}
+
+float CrixelWhiteFade::percentAt(uint32_t nowMs) const { return _p0 + (_p1 - _p0) * easedAt(nowMs); }
+
+float CrixelWhiteFade::kelvinAt(uint32_t nowMs) const { return crixelMixKelvin(_k0, _k1, easedAt(nowMs)); }
+
+bool CrixelWhiteFade::runningAt(uint32_t nowMs) const { return nowMs - _start < _dur; }
 
 // ---------------------------------------------------------------- crossfade
 

@@ -23,7 +23,7 @@
 #include "CrixelEsp32Rmt.h"
 #include "CrixelFx.h"
 
-#define CRIXEL_VERSION "0.3.0"
+#define CRIXEL_VERSION "0.4.0"
 
 // Logical channel names of the crixel star / stack boards (layout CRIXEL_3CH):
 // channel 0 = OUTR = 6500 K, channel 1 = OUTG = 2700 K, channel 2 = OUTB = 4000 K.
@@ -86,7 +86,9 @@ public:
     uint16_t numPixels() const { return _n; }
     uint8_t numChannels() const { return _ch; }
     const CrixelLayout &layout() const { return _layout; }
-    bool updateLength(uint16_t numPixels);   // keeps the values of the remaining pixels
+    // Keeps the values of the remaining pixels. When the chain gets shorter, the pixels that drop out are
+    // switched off first (they would otherwise keep their last light, because no more data reaches them).
+    bool updateLength(uint16_t numPixels);
 
     // ---- raw 16 bit, linear (0 .. 65535)
     void setRaw(uint16_t pixel, uint8_t ch, uint16_t value);
@@ -107,9 +109,13 @@ public:
 
     // ---- white by colour temperature: mixes the two channels whose CCT brackets `kelvin`,
     //      at constant total output. Layouts without CCT information set all channels.
-    void setWhite(uint16_t pixel, uint16_t kelvin, float percent);
+    void setWhite(uint16_t pixel, float kelvin, float percent);
     void setWhiteLinear(uint16_t pixel, float kelvin, float linear);   // linear light 0..1, kelvin as float
-    void fillWhite(uint16_t kelvin, float percent, uint16_t first = 0, uint16_t count = 0);
+    void fillWhite(float kelvin, float percent, uint16_t first = 0, uint16_t count = 0);
+    // Soft sweep over all LEDs from the warmest (position 0) to the coldest (1) at constant total output. setWhite()
+    // mixes two LEDs at a time, which shows as a kink at the middle LED in a slow sweep; here all of them overlap.
+    // An effect, not a calibrated colour temperature. overlap 0..1, see crixelSweep().
+    void setWhiteSweep(uint16_t pixel, float position, float percent, float overlap = 0.8f);
     void setChannelCCT(uint8_t ch, uint16_t kelvin);
     uint16_t channelCCT(uint8_t ch) const { return ch < _ch ? _cct[ch] : 0; }
     uint16_t minCCT() const;   // 0 if no channel has a CCT
@@ -139,7 +145,14 @@ public:
     uint8_t currentStep(uint8_t ch) const;
     float channelCurrent(uint8_t ch) const;          // mA at 100 % for logical channel ch
     static float stepCurrent(uint8_t step);          // mA per output for a step (datasheet table)
-    uint16_t currentWord() const;                    // the 16-bit word as sent
+    uint16_t currentWord() const;                    // the 16-bit word for the steps set above
+    // Experimental: show() lowers the current of every output to the smallest step that still reaches its
+    // brightest pixel and raises the PWM values to match, so dim light runs at a higher PWM duty cycle.
+    // The steps set above stay the upper limit. The steps have a tolerance, so a slow fade can show small jumps
+    // when the step changes.
+    void setAutoCurrent(bool on) { _auto = on; }
+    bool autoCurrent() const { return _auto; }
+    uint8_t activeCurrentStep(uint8_t ch) const;     // step sent with the last show()
 
     // ---- supply current
     void setMaxCurrent(float mA);         // limit for the whole chain incl. quiescent current, 0 = off
@@ -169,6 +182,8 @@ private:
     float _scale[3] = {1, 1, 1};
     uint16_t _cct[3];
     uint8_t _step[3] = {STEP_MAX, STEP_MAX, STEP_MAX};   // per physical output
+    uint8_t _sent[3] = {0, 0, 0};                        // steps of the last frame
+    bool _auto = false;
     float _limit = 0;
     float _estimate = 0;
     float _request = 0;
